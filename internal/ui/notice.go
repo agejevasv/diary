@@ -5,8 +5,8 @@ type notice struct {
 	isErr bool
 }
 
-func info(s string) notice  { return notice{text: s} }
-func errs(s string) notice  { return notice{text: s, isErr: true} }
+func info(s string) notice   { return notice{text: s} }
+func errs(s string) notice   { return notice{text: s, isErr: true} }
 func (n notice) empty() bool { return n.text == "" }
 
 func (n notice) render() string {

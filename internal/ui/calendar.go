@@ -6,7 +6,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/glamour"
 
 	"diary/internal/config"
 	"diary/internal/editor"
@@ -14,17 +16,40 @@ import (
 	"diary/internal/store"
 )
 
+type focusMode int
+
+const (
+	focusCalendar focusMode = iota
+	focusEntry
+)
+
 type calendarModel struct {
-	cfg     *config.Config
-	store   entryStore
-	ctx     context.Context
-	cursor  time.Time
-	entries map[string]store.EntrySummary
-	notice  notice
+	cfg      *config.Config
+	store    entryStore
+	ctx      context.Context
+	cursor   time.Time
+	entries  map[string]store.EntrySummary
+	entry    *store.Entry
+	vp       viewport.Model
+	renderer *glamour.TermRenderer
+	focus    focusMode
+	notice   notice
+	w, h     int
 }
 
-func newCalendar(ctx context.Context, cfg *config.Config, s entryStore) calendarModel {
-	return calendarModel{ctx: ctx, cfg: cfg, store: s, cursor: startOfDay(time.Now())}
+func newCalendar(ctx context.Context, cfg *config.Config, s entryStore, w, h int) calendarModel {
+	m := calendarModel{
+		ctx:    ctx,
+		cfg:    cfg,
+		store:  s,
+		cursor: startOfDay(time.Now()),
+		w:      w,
+		h:      h,
+	}
+	vw, vh := m.entryPanelSize()
+	m.vp = viewport.New(vw, vh)
+	m.renderer = newMarkdownRenderer(vw)
+	return m
 }
 
 func startOfDay(t time.Time) time.Time {
@@ -38,6 +63,12 @@ type monthLoadedMsg struct {
 	err     error
 }
 
+type entryLoadedMsg struct {
+	date  string
+	entry *store.Entry
+	err   error
+}
+
 type editorBufferReadyMsg struct {
 	date string
 	buf  string
@@ -49,7 +80,9 @@ type entrySavedMsg struct {
 	err  error
 }
 
-func (m calendarModel) Init() tea.Cmd { return m.loadMonth() }
+func (m calendarModel) Init() tea.Cmd {
+	return tea.Batch(m.loadMonth(), m.loadEntry())
+}
 
 func (m calendarModel) loadMonth() tea.Cmd {
 	ctx, s := m.ctx, m.store
@@ -60,8 +93,15 @@ func (m calendarModel) loadMonth() tea.Cmd {
 	}
 }
 
-// selectDate returns the model with cursor moved to the given YYYY-MM-DD.
-// Value receiver keeps Bubble Tea's "return a new model" discipline consistent.
+func (m calendarModel) loadEntry() tea.Cmd {
+	ctx, s := m.ctx, m.store
+	date := m.cursor.Format(dayFormat)
+	return func() tea.Msg {
+		e, err := s.Get(ctx, date)
+		return entryLoadedMsg{date: date, entry: e, err: err}
+	}
+}
+
 func (m calendarModel) selectDate(date string) calendarModel {
 	if t, err := time.ParseInLocation(dayFormat, date, time.Local); err == nil {
 		m.cursor = t
@@ -69,8 +109,6 @@ func (m calendarModel) selectDate(date string) calendarModel {
 	return m
 }
 
-// editSelected loads the cursor's entry (if any) off-thread and emits the
-// editor-buffer message; Update then suspends the TUI into $EDITOR.
 func (m calendarModel) editSelected() tea.Cmd {
 	ctx, s := m.ctx, m.store
 	date := m.cursor.Format(dayFormat)
@@ -95,8 +133,43 @@ func saveEntry(ctx context.Context, s entryStore, e *store.Entry) tea.Cmd {
 	}
 }
 
+func newMarkdownRenderer(width int) *glamour.TermRenderer {
+	if width < 20 {
+		width = 80
+	}
+	r, err := glamour.NewTermRenderer(
+		glamour.WithStandardStyle("dark"),
+		glamour.WithWordWrap(width),
+	)
+	if err != nil {
+		return nil
+	}
+	return r
+}
+
+func (m calendarModel) renderBody(body string) string {
+	if m.renderer == nil {
+		return body
+	}
+	out, err := m.renderer.Render(body)
+	if err != nil {
+		return body
+	}
+	return out
+}
+
 func (m calendarModel) Update(msg tea.Msg) (calendarModel, tea.Cmd) {
 	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.w, m.h = msg.Width, msg.Height
+		vw, vh := m.entryPanelSize()
+		m.vp.Width, m.vp.Height = vw, vh
+		m.renderer = newMarkdownRenderer(vw)
+		if m.entry != nil {
+			m.vp.SetContent(m.renderBody(m.entry.Body))
+		}
+		return m, nil
+
 	case monthLoadedMsg:
 		if msg.err != nil {
 			m.notice = errs(msg.err.Error())
@@ -106,6 +179,23 @@ func (m calendarModel) Update(msg tea.Msg) (calendarModel, tea.Cmd) {
 			m.entries = msg.entries
 			m.notice = notice{}
 		}
+		return m, nil
+
+	case entryLoadedMsg:
+		if msg.date != m.cursor.Format(dayFormat) {
+			return m, nil // stale: cursor moved on
+		}
+		if msg.err != nil {
+			m.notice = errs(msg.err.Error())
+			return m, nil
+		}
+		m.entry = msg.entry
+		if msg.entry != nil {
+			m.vp.SetContent(m.renderBody(msg.entry.Body))
+		} else {
+			m.vp.SetContent(dimStyle.Render("(no entry — press e to write)"))
+		}
+		m.vp.GotoTop()
 		return m, nil
 
 	case editorBufferReadyMsg:
@@ -135,50 +225,120 @@ func (m calendarModel) Update(msg tea.Msg) (calendarModel, tea.Cmd) {
 			return m, nil
 		}
 		m.notice = info("saved " + msg.date)
-		return m, m.loadMonth()
+		return m, tea.Batch(m.loadMonth(), m.loadEntry())
 
 	case tea.KeyMsg:
-		prevMonth := m.cursor.Month()
-		prevYear := m.cursor.Year()
-		switch msg.String() {
-		case "q", "esc":
-			return m, tea.Quit
-		case "h", "left":
-			m.cursor = m.cursor.AddDate(0, 0, -1)
-		case "l", "right":
-			m.cursor = m.cursor.AddDate(0, 0, 1)
-		case "k", "up":
-			m.cursor = m.cursor.AddDate(0, 0, -7)
-		case "j", "down":
-			m.cursor = m.cursor.AddDate(0, 0, 7)
-		case "<", "[":
-			m.cursor = m.cursor.AddDate(0, -1, 0)
-		case ">", "]":
-			m.cursor = m.cursor.AddDate(0, 1, 0)
-		case "t":
-			m.cursor = startOfDay(time.Now())
-		case "enter":
-			selDate := m.cursor.Format(dayFormat)
-			if _, has := m.entries[selDate]; has {
-				return m, emit(openReaderMsg{date: selDate})
-			}
-			return m, m.editSelected()
-		case "e":
-			return m, m.editSelected()
-		default:
-			return m, nil
-		}
-		if m.cursor.Month() != prevMonth || m.cursor.Year() != prevYear {
-			return m, m.loadMonth()
-		}
-		return m, nil
+		return m.handleKey(msg)
 	}
 	return m, nil
 }
 
+func (m calendarModel) handleKey(msg tea.KeyMsg) (calendarModel, tea.Cmd) {
+	switch msg.String() {
+	case "q", "esc":
+		return m, tea.Quit
+	case "tab":
+		if m.focus == focusCalendar {
+			m.focus = focusEntry
+		} else {
+			m.focus = focusCalendar
+		}
+		return m, nil
+	case "e":
+		return m, m.editSelected()
+	}
+
+	if m.focus == focusEntry {
+		// Body scrolling, no day navigation while focus is on entry.
+		switch msg.String() {
+		case "esc":
+			m.focus = focusCalendar
+			return m, nil
+		}
+		var cmd tea.Cmd
+		m.vp, cmd = m.vp.Update(msg)
+		return m, cmd
+	}
+
+	prevMonth := m.cursor.Month()
+	prevYear := m.cursor.Year()
+	prevDate := m.cursor.Format(dayFormat)
+	switch msg.String() {
+	case "h", "left":
+		m.cursor = m.cursor.AddDate(0, 0, -1)
+	case "l", "right":
+		m.cursor = m.cursor.AddDate(0, 0, 1)
+	case "k", "up":
+		m.cursor = m.cursor.AddDate(0, 0, -7)
+	case "j", "down":
+		m.cursor = m.cursor.AddDate(0, 0, 7)
+	case "<", "[":
+		m.cursor = m.cursor.AddDate(0, -1, 0)
+	case ">", "]":
+		m.cursor = m.cursor.AddDate(0, 1, 0)
+	case "t":
+		m.cursor = startOfDay(time.Now())
+	case "enter":
+		m.focus = focusEntry
+		return m, nil
+	default:
+		return m, nil
+	}
+	if m.cursor.Format(dayFormat) == prevDate {
+		return m, nil
+	}
+	cmds := []tea.Cmd{m.loadEntry()}
+	if m.cursor.Month() != prevMonth || m.cursor.Year() != prevYear {
+		cmds = append(cmds, m.loadMonth())
+	}
+	return m, tea.Batch(cmds...)
+}
+
+// entryPanelSize returns the dimensions of the entry body viewport. The
+// calendar grid plus the header rules and the hint take a fixed slice; the
+// viewport gets whatever's left.
+func (m calendarModel) entryPanelSize() (int, int) {
+	w := m.w
+	if w < 20 {
+		w = 80
+	}
+	h := max(m.h-calendarChromeHeight, 3)
+	return w, h
+}
+
+// calendarChromeHeight is the worst-case non-viewport line count:
+//
+//	1 month title + 1 week-day header + 6 grid rows + 1 blank
+//	+ 1 rule + 1 entry header + 1 rule + 1 hint = 13
+//
+// Months that render in fewer than 6 grid rows simply leave more padding
+// before the hint (which is pinned to the last row).
+const calendarChromeHeight = 13
+
 func (m calendarModel) View() string {
 	var sb strings.Builder
-	sb.WriteString(titleStyle.Render(m.cursor.Format("January 2006")) + "\n\n")
+	sb.WriteString(m.renderGrid())
+	sb.WriteString("\n")
+	sb.WriteString(m.renderEntryPanel())
+
+	if m.h > 0 {
+		used := strings.Count(sb.String(), "\n") + 1
+		if pad := m.h - used - 1; pad > 0 {
+			sb.WriteString(strings.Repeat("\n", pad))
+		}
+	}
+	sb.WriteString("\n" + m.renderHint())
+	return sb.String()
+}
+
+func (m calendarModel) renderGrid() string {
+	var sb strings.Builder
+	title := m.cursor.Format("January 2006")
+	if m.focus == focusCalendar {
+		sb.WriteString(boldStyle.Render("▸ "+title) + "\n")
+	} else {
+		sb.WriteString(boldStyle.Render("  "+title) + "\n")
+	}
 
 	for _, d := range []string{"Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"} {
 		fmt.Fprintf(&sb, "%s ", dimStyle.Render(fmt.Sprintf("%2s", d)))
@@ -222,29 +382,52 @@ func (m calendarModel) View() string {
 	if col%7 != 0 {
 		sb.WriteString("\n")
 	}
-
-	sb.WriteString("\n" + selectedDayFooter(selDate, m.entries))
-	sb.WriteString("\n" + hintStyle.Render("hjkl move · t today · </> month · enter read · e edit · / search · q quit"))
-	if !m.notice.empty() {
-		sb.WriteString("\n" + m.notice.render())
-	}
 	return sb.String()
 }
 
-func selectedDayFooter(date string, entries map[string]store.EntrySummary) string {
-	meta, ok := entries[date]
-	if !ok {
-		return dimStyle.Render(date + " · (no entry)")
+func (m calendarModel) renderEntryPanel() string {
+	rule := strings.Repeat("─", max(m.w, 1))
+	header := m.renderEntryHeader()
+
+	var sb strings.Builder
+	sb.WriteString(rule + "\n")
+	sb.WriteString(header + "\n")
+	sb.WriteString(rule + "\n")
+	sb.WriteString(m.vp.View())
+	return sb.String()
+}
+
+func (m calendarModel) renderEntryHeader() string {
+	prefix := "  "
+	if m.focus == focusEntry {
+		prefix = "▸ "
 	}
-	parts := []string{date}
-	if meta.Mood != nil {
-		parts = append(parts, fmt.Sprintf("mood %d", *meta.Mood))
+	if m.entry == nil {
+		return prefix + dimStyle.Render(m.cursor.Format(dayFormat)+" · (no entry)")
 	}
-	if meta.Health != nil {
-		parts = append(parts, fmt.Sprintf("health %d", *meta.Health))
+	parts := []string{boldStyle.Render(m.entry.Date)}
+	if m.entry.Mood != nil {
+		parts = append(parts, scaleStyle(m.entry.Mood).Render(fmt.Sprintf("mood %d", *m.entry.Mood)))
 	}
-	if len(meta.Tags) > 0 {
-		parts = append(parts, strings.Join(meta.Tags, ", "))
+	if m.entry.Health != nil {
+		parts = append(parts, scaleStyle(m.entry.Health).Render(fmt.Sprintf("health %d", *m.entry.Health)))
 	}
-	return dimStyle.Render(strings.Join(parts, " · "))
+	if len(m.entry.Tags) > 0 {
+		parts = append(parts, strings.Join(m.entry.Tags, ", "))
+	}
+	return prefix + strings.Join(parts, " · ")
+}
+
+func (m calendarModel) renderHint() string {
+	var hint string
+	if m.focus == focusEntry {
+		hint = "j/k scroll · tab calendar · e edit · q quit"
+	} else {
+		hint = "hjkl move · t today · </> month · tab body · e edit · / search · q quit"
+	}
+	line := hintStyle.Render(hint)
+	if !m.notice.empty() {
+		line = m.notice.render() + "  " + line
+	}
+	return line
 }

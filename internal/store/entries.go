@@ -81,8 +81,8 @@ func (s *Store) Upsert(ctx context.Context, e *Entry) error {
 	return tx.Commit()
 }
 
-// EntrySummary is the calendar-level view of an entry: enough to render the
-// month grid and selected-day footer without loading the body.
+// EntrySummary is the calendar-level view of an entry: enough metadata to
+// colour the month grid and render the entry header without loading the body.
 type EntrySummary struct {
 	Mood   *int
 	Health *int
@@ -118,27 +118,6 @@ func (s *Store) DatesInMonth(ctx context.Context, year int, month time.Month) (m
 		out[d] = meta
 	}
 	return out, rows.Err()
-}
-
-// PrevDate returns the date of the nearest entry strictly before `date`, or "" if none.
-func (s *Store) PrevDate(ctx context.Context, date string) (string, error) {
-	return s.adjacentDate(ctx, `SELECT date FROM entries WHERE date < ? ORDER BY date DESC LIMIT 1`, date)
-}
-
-// NextDate returns the date of the nearest entry strictly after `date`, or "" if none.
-func (s *Store) NextDate(ctx context.Context, date string) (string, error) {
-	return s.adjacentDate(ctx, `SELECT date FROM entries WHERE date > ? ORDER BY date ASC LIMIT 1`, date)
-}
-
-func (s *Store) adjacentDate(ctx context.Context, query, date string) (string, error) {
-	var d string
-	if err := s.db.QueryRowContext(ctx, query, date).Scan(&d); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return "", nil
-		}
-		return "", err
-	}
-	return d, nil
 }
 
 // SearchHit is one FTS5 search result with a date and rendered snippet.

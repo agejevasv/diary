@@ -1,12 +1,13 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"embed"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -30,11 +31,11 @@ func loadMigrations() ([]migration, error) {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".sql") {
 			continue
 		}
-		parts := strings.SplitN(e.Name(), "_", 2)
-		if len(parts) < 2 {
+		prefix, _, ok := strings.Cut(e.Name(), "_")
+		if !ok {
 			return nil, fmt.Errorf("bad migration filename %q (expected NNN_name.sql)", e.Name())
 		}
-		v, err := strconv.Atoi(parts[0])
+		v, err := strconv.Atoi(prefix)
 		if err != nil {
 			return nil, fmt.Errorf("bad migration version in %q: %w", e.Name(), err)
 		}
@@ -44,7 +45,7 @@ func loadMigrations() ([]migration, error) {
 		}
 		out = append(out, migration{version: v, name: e.Name(), sql: string(content)})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].version < out[j].version })
+	slices.SortFunc(out, func(a, b migration) int { return cmp.Compare(a.version, b.version) })
 	return out, nil
 }
 
@@ -67,14 +68,29 @@ func (s *Store) migrate(ctx context.Context) error {
 		if m.version <= current {
 			continue
 		}
-		if _, err := s.db.ExecContext(ctx, m.sql); err != nil {
-			return fmt.Errorf("migrate to v%d (%s): %w", m.version, m.name, err)
-		}
-		if _, err := s.db.ExecContext(ctx, `UPDATE schema_version SET version=?`, m.version); err != nil {
-			return fmt.Errorf("migrate to v%d: bump version: %w", m.version, err)
+		if err := s.applyMigration(ctx, m); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// applyMigration runs one migration's SQL and the matching version bump in a
+// single transaction so a partial failure leaves schema_version consistent
+// with the on-disk schema.
+func (s *Store) applyMigration(ctx context.Context, m migration) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("migrate to v%d: begin: %w", m.version, err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, m.sql); err != nil {
+		return fmt.Errorf("migrate to v%d (%s): %w", m.version, m.name, err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE schema_version SET version=?`, m.version); err != nil {
+		return fmt.Errorf("migrate to v%d: bump version: %w", m.version, err)
+	}
+	return tx.Commit()
 }
 
 func (s *Store) readOrSeedVersion(ctx context.Context) (int, error) {

@@ -1,5 +1,5 @@
-// Package ui is the Bubble Tea root application: passphrase, calendar, reader,
-// and search screens, plus the inter-screen message protocol.
+// Package ui is the Bubble Tea root application: passphrase, the merged
+// calendar + reader screen, and search.
 package ui
 
 import (
@@ -25,11 +25,9 @@ const (
 	screenPassphrase screen = iota
 	screenCalendar
 	screenSearch
-	screenReader
 )
 
-// Model is the root Bubble Tea model: holds the long-lived context, the open
-// store (after passphrase unlock), the current screen, and each sub-model.
+// Model is the root Bubble Tea model.
 type Model struct {
 	cfg    *config.Config
 	ctx    context.Context
@@ -41,12 +39,10 @@ type Model struct {
 	pass passphraseModel
 	cal  calendarModel
 	srch searchModel
-	rd   readerModel
 }
 
 // New constructs the root model. The context bounds every DB call dispatched
-// by Bubble Tea commands; cancelling it (e.g. via main's defer cancel) lets
-// in-flight queries abort on shutdown.
+// by Bubble Tea commands; cancelling it lets in-flight queries abort.
 func New(ctx context.Context, cfg *config.Config) Model {
 	return Model{
 		cfg:    cfg,
@@ -95,34 +91,24 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.store = msg.s
 		m.err = ""
-		m.cal = newCalendar(m.ctx, m.cfg, m.store)
+		m.cal = newCalendar(m.ctx, m.cfg, m.store, m.w, m.h)
 		m.screen = screenCalendar
 		return m, m.cal.Init()
 
-	case openReaderMsg:
-		m.cal = m.cal.selectDate(msg.date)
-		rd, cmd := newReader(m.ctx, m.store, msg.date, m.w, m.h)
-		m.rd = rd
-		m.screen = screenReader
-		return m, cmd
-
-	case openEditorMsg:
+	case openDateMsg:
 		m.cal = m.cal.selectDate(msg.date)
 		m.screen = screenCalendar
-		return m, m.cal.editSelected()
+		return m, tea.Batch(m.cal.loadMonth(), m.cal.loadEntry())
+
+	case passphraseSubmittedMsg:
+		m.pass.pending = true
+		return m, openStore(m.ctx, m.cfg, msg.value)
 	}
 
 	switch m.screen {
 	case screenPassphrase:
 		var cmd tea.Cmd
 		m.pass, cmd = m.pass.Update(msg)
-		if m.pass.submitted {
-			p := m.pass.value
-			m.pass.submitted = false
-			m.pass.value = ""
-			m.pass.pending = true
-			return m, openStore(m.ctx, m.cfg, p)
-		}
 		return m, cmd
 
 	case screenCalendar:
@@ -143,20 +129,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var cmd tea.Cmd
 		m.srch, cmd = m.srch.Update(msg)
 		return m, cmd
-
-	case screenReader:
-		if k, ok := msg.(tea.KeyMsg); ok {
-			if s := k.String(); s == "esc" || s == "q" {
-				if m.rd.entry != nil {
-					m.cal = m.cal.selectDate(m.rd.entry.Date)
-				}
-				m.screen = screenCalendar
-				return m, m.cal.loadMonth()
-			}
-		}
-		var cmd tea.Cmd
-		m.rd, cmd = m.rd.Update(msg)
-		return m, cmd
 	}
 	return m, nil
 }
@@ -173,8 +145,6 @@ func (m Model) View() string {
 		return m.cal.View()
 	case screenSearch:
 		return m.srch.View()
-	case screenReader:
-		return m.rd.View()
 	}
 	return ""
 }

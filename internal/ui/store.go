@@ -14,7 +14,5 @@ type entryStore interface {
 	Get(ctx context.Context, date string) (*store.Entry, error)
 	Upsert(ctx context.Context, e *store.Entry) error
 	DatesInMonth(ctx context.Context, year int, month time.Month) (map[string]store.EntrySummary, error)
-	PrevDate(ctx context.Context, date string) (string, error)
-	NextDate(ctx context.Context, date string) (string, error)
 	Search(ctx context.Context, query string, limit int) ([]store.SearchHit, error)
 }

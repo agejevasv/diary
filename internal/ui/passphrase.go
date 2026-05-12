@@ -5,12 +5,14 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
+// passphraseSubmittedMsg flows from the passphrase screen to the root model
+// when the user hits enter; the root dispatches the actual store unlock.
+type passphraseSubmittedMsg struct{ value string }
+
 type passphraseModel struct {
-	input     textinput.Model
-	submitted bool
-	value     string
-	firstRun  bool
-	pending   bool
+	input    textinput.Model
+	firstRun bool
+	pending  bool
 }
 
 func newPassphrase(firstRun bool) passphraseModel {
@@ -26,10 +28,9 @@ func (m passphraseModel) Init() tea.Cmd { return textinput.Blink }
 
 func (m passphraseModel) Update(msg tea.Msg) (passphraseModel, tea.Cmd) {
 	if k, ok := msg.(tea.KeyMsg); ok && k.Type == tea.KeyEnter {
-		m.value = m.input.Value()
-		m.submitted = true
+		value := m.input.Value()
 		m.input.SetValue("")
-		return m, nil
+		return m, emit(passphraseSubmittedMsg{value: value})
 	}
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(msg)

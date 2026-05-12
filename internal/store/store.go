@@ -26,8 +26,9 @@ func Open(ctx context.Context, path, passphrase string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Embedded SQLite likes a single writer goroutine; WAL plus a generous
-	// busy_timeout lets concurrent readers proceed and short blocks resolve.
+	// One serialized connection avoids "database is locked" surprises across
+	// the tea.Cmd goroutines that drive every query. WAL plus busy_timeout
+	// are the canonical SQLite hygiene knobs and are applied below.
 	db.SetMaxOpenConns(1)
 	if _, err := db.ExecContext(ctx, `SELECT count(*) FROM sqlite_master`); err != nil {
 		db.Close()

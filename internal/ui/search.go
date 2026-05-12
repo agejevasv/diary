@@ -68,7 +68,7 @@ func (m searchModel) Update(msg tea.Msg) (searchModel, tea.Cmd) {
 				return m, m.runQuery()
 			}
 			if len(m.results) > 0 {
-				return m, emit(openReaderMsg{date: m.results[m.cursor].Date})
+				return m, emit(openDateMsg{date: m.results[m.cursor].Date})
 			}
 			return m, nil
 		case "j", "down":
