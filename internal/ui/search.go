@@ -61,37 +61,37 @@ func (m searchModel) Update(msg tea.Msg) (searchModel, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyMsg:
-		switch msg.String() {
-		case "enter":
-			if m.input.Focused() {
+		// When the input is focused, only intercept Enter (run the query and
+		// blur). Everything else — including j/k/i — must reach the text
+		// input so the user can type them as part of the query.
+		if m.input.Focused() {
+			if msg.String() == "enter" {
 				m.input.Blur()
 				return m, m.runQuery()
 			}
+			var cmd tea.Cmd
+			m.input, cmd = m.input.Update(msg)
+			return m, cmd
+		}
+		// Input blurred: results list navigation.
+		switch msg.String() {
+		case "enter":
 			if len(m.results) > 0 {
 				return m, emit(openDateMsg{date: m.results[m.cursor].Date})
 			}
-			return m, nil
 		case "j", "down":
-			if !m.input.Focused() && m.cursor < len(m.results)-1 {
+			if m.cursor < len(m.results)-1 {
 				m.cursor++
 			}
-			return m, nil
 		case "k", "up":
-			if !m.input.Focused() && m.cursor > 0 {
+			if m.cursor > 0 {
 				m.cursor--
 			}
-			return m, nil
-		case "i":
-			if !m.input.Focused() {
-				m.input.Focus()
-				return m, textinput.Blink
-			}
+		case "/":
+			m.input.Focus()
+			return m, textinput.Blink
 		}
-	}
-	if m.input.Focused() {
-		var cmd tea.Cmd
-		m.input, cmd = m.input.Update(msg)
-		return m, cmd
+		return m, nil
 	}
 	return m, nil
 }
@@ -113,6 +113,6 @@ func (m searchModel) View() string {
 		}
 		sb.WriteString(line + "\n")
 	}
-	sb.WriteString("\n" + hintStyle.Render("enter run/open · j/k navigate · i edit query · esc back"))
+	sb.WriteString("\n" + hintStyle.Render("enter run/open · j/k navigate · / edit query · esc back"))
 	return sb.String()
 }

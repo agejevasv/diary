@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 
+	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
 	"diary/internal/config"
@@ -25,6 +26,7 @@ const (
 	screenPassphrase screen = iota
 	screenCalendar
 	screenSearch
+	screenRekey
 )
 
 // Model is the root Bubble Tea model.
@@ -39,6 +41,7 @@ type Model struct {
 	pass passphraseModel
 	cal  calendarModel
 	srch searchModel
+	rk   rekeyModel
 }
 
 // New constructs the root model. The context bounds every DB call dispatched
@@ -103,6 +106,24 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case passphraseSubmittedMsg:
 		m.pass.pending = true
 		return m, openStore(m.ctx, m.cfg, msg.value)
+
+	case verifyCurrentMsg:
+		return m, verifyCurrent(m.ctx, m.store, msg.pass)
+
+	case rekeySubmittedMsg:
+		return m, doRekey(m.ctx, m.store, msg.pass)
+
+	case rekeyDoneMsg:
+		if msg.err != nil {
+			m.rk.pending = false
+			m.rk.notice = errs(msg.err.Error())
+			m.rk.step = rekeyStepNew
+			m.rk.input = rekeyInput("new passphrase")
+			return m, textinput.Blink
+		}
+		m.cal.notice = info("passphrase changed")
+		m.screen = screenCalendar
+		return m, nil
 	}
 
 	switch m.screen {
@@ -112,10 +133,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 
 	case screenCalendar:
-		if k, ok := msg.(tea.KeyMsg); ok && k.String() == "/" {
-			m.srch = newSearch(m.ctx, m.store)
-			m.screen = screenSearch
-			return m, m.srch.Init()
+		if k, ok := msg.(tea.KeyMsg); ok {
+			switch k.String() {
+			case "/":
+				m.srch = newSearch(m.ctx, m.store)
+				m.screen = screenSearch
+				return m, m.srch.Init()
+			case "R":
+				m.rk = newRekey()
+				m.screen = screenRekey
+				return m, m.rk.Init()
+			}
 		}
 		var cmd tea.Cmd
 		m.cal, cmd = m.cal.Update(msg)
@@ -128,6 +156,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		var cmd tea.Cmd
 		m.srch, cmd = m.srch.Update(msg)
+		return m, cmd
+
+	case screenRekey:
+		if k, ok := msg.(tea.KeyMsg); ok && k.String() == "esc" {
+			m.screen = screenCalendar
+			return m, nil
+		}
+		var cmd tea.Cmd
+		m.rk, cmd = m.rk.Update(msg)
 		return m, cmd
 	}
 	return m, nil
@@ -145,6 +182,8 @@ func (m Model) View() string {
 		return m.cal.View()
 	case screenSearch:
 		return m.srch.View()
+	case screenRekey:
+		return m.rk.View()
 	}
 	return ""
 }

@@ -15,4 +15,6 @@ type entryStore interface {
 	Upsert(ctx context.Context, e *store.Entry) error
 	DatesInMonth(ctx context.Context, year int, month time.Month) (map[string]store.EntrySummary, error)
 	Search(ctx context.Context, query string, limit int) ([]store.SearchHit, error)
+	VerifyPassphrase(ctx context.Context, candidate string) error
+	Rekey(ctx context.Context, newPassphrase string) error
 }

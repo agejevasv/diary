@@ -244,7 +244,7 @@ func (m calendarModel) handleKey(msg tea.KeyMsg) (calendarModel, tea.Cmd) {
 			m.focus = focusCalendar
 		}
 		return m, nil
-	case "e":
+	case "e", "enter":
 		return m, m.editSelected()
 	}
 
@@ -278,9 +278,6 @@ func (m calendarModel) handleKey(msg tea.KeyMsg) (calendarModel, tea.Cmd) {
 		m.cursor = m.cursor.AddDate(0, 1, 0)
 	case "t":
 		m.cursor = startOfDay(time.Now())
-	case "enter":
-		m.focus = focusEntry
-		return m, nil
 	default:
 		return m, nil
 	}
@@ -423,7 +420,7 @@ func (m calendarModel) renderHint() string {
 	if m.focus == focusEntry {
 		hint = "j/k scroll · tab calendar · e edit · q quit"
 	} else {
-		hint = "hjkl move · t today · </> month · tab body · e edit · / search · q quit"
+		hint = "hjkl move · t today · </> month · tab body · e edit · / search · R rekey · q quit"
 	}
 	line := hintStyle.Render(hint)
 	if !m.notice.empty() {
