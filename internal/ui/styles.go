@@ -9,17 +9,17 @@ var (
 	hintStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("245")).Italic(true)
 	todayStyle    = lipgloss.NewStyle().Bold(true).Underline(true)
 	errorStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("196"))
-	entryNoMood   = lipgloss.NewStyle().Bold(true)
+	boldStyle     = lipgloss.NewStyle().Bold(true)
 )
 
-// moodStyle picks a foreground colour for a 1..5 mood. A nil pointer means
-// "entry exists, mood unset" — bold but no colour.
-func moodStyle(mood *int) lipgloss.Style {
-	if mood == nil {
-		return entryNoMood
+// scaleStyle picks a foreground colour for a 1..5 mood/health value.
+// A nil pointer means "entry exists, value unset" — bold but no colour.
+func scaleStyle(v *int) lipgloss.Style {
+	if v == nil {
+		return boldStyle
 	}
 	var c string
-	switch *mood {
+	switch *v {
 	case 1:
 		c = "196" // red
 	case 2:

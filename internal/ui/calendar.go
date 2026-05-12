@@ -141,7 +141,7 @@ func (m calendarModel) Update(msg tea.Msg) (calendarModel, tea.Cmd) {
 		prevMonth := m.cursor.Month()
 		prevYear := m.cursor.Year()
 		switch msg.String() {
-		case "q":
+		case "q", "esc":
 			return m, tea.Quit
 		case "h", "left":
 			m.cursor = m.cursor.AddDate(0, 0, -1)
@@ -203,7 +203,7 @@ func (m calendarModel) View() string {
 		cell := fmt.Sprintf("%2d", d)
 		styled := cell
 		if meta, ok := m.entries[dStr]; ok {
-			styled = moodStyle(meta.Mood).Render(cell)
+			styled = scaleStyle(meta.Mood).Render(cell)
 		}
 		if dStr == todayStr {
 			if _, ok := m.entries[dStr]; !ok {

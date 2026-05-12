@@ -7,17 +7,19 @@ import (
 
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/glamour"
 
 	"diary/internal/store"
 )
 
 type readerModel struct {
-	store  entryStore
-	ctx    context.Context
-	entry  *store.Entry
-	vp     viewport.Model
-	notice notice
-	w, h   int
+	store    entryStore
+	ctx      context.Context
+	entry    *store.Entry
+	vp       viewport.Model
+	renderer *glamour.TermRenderer
+	notice   notice
+	w, h     int
 }
 
 type readerLoadedMsg struct {
@@ -30,7 +32,33 @@ type readerBoundaryMsg struct{ at string }
 func newReader(ctx context.Context, s entryStore, date string, w, h int) (readerModel, tea.Cmd) {
 	vp := viewport.New(viewportSize(w, h))
 	m := readerModel{ctx: ctx, store: s, vp: vp, w: w, h: h}
+	m.renderer = newMarkdownRenderer(vp.Width)
 	return m, loadReader(ctx, s, date)
+}
+
+func newMarkdownRenderer(width int) *glamour.TermRenderer {
+	if width < 20 {
+		width = 80
+	}
+	r, err := glamour.NewTermRenderer(
+		glamour.WithStandardStyle("dark"),
+		glamour.WithWordWrap(width),
+	)
+	if err != nil {
+		return nil
+	}
+	return r
+}
+
+func (m readerModel) renderBody(body string) string {
+	if m.renderer == nil {
+		return body
+	}
+	out, err := m.renderer.Render(body)
+	if err != nil {
+		return body
+	}
+	return out
 }
 
 func viewportSize(w, h int) (int, int) {
@@ -40,7 +68,7 @@ func viewportSize(w, h int) (int, int) {
 	if h < 10 {
 		h = 24
 	}
-	return w, h - 6
+	return w, h - 8
 }
 
 func loadReader(ctx context.Context, s entryStore, date string) tea.Cmd {
@@ -62,7 +90,7 @@ func (m readerModel) Update(msg tea.Msg) (readerModel, tea.Cmd) {
 		m.notice = notice{}
 		m.entry = msg.entry
 		if msg.entry != nil {
-			m.vp.SetContent(msg.entry.Body)
+			m.vp.SetContent(m.renderBody(msg.entry.Body))
 			m.vp.GotoTop()
 		} else {
 			m.vp.SetContent("(no entry)")
@@ -77,6 +105,10 @@ func (m readerModel) Update(msg tea.Msg) (readerModel, tea.Cmd) {
 		m.w, m.h = msg.Width, msg.Height
 		w, h := viewportSize(m.w, m.h)
 		m.vp.Width, m.vp.Height = w, h
+		m.renderer = newMarkdownRenderer(w)
+		if m.entry != nil {
+			m.vp.SetContent(m.renderBody(m.entry.Body))
+		}
 		return m, nil
 
 	case tea.KeyMsg:
@@ -134,25 +166,32 @@ func (m readerModel) View() string {
 	if m.entry == nil {
 		header = "(loading)"
 	} else {
-		parts := []string{m.entry.Date}
+		parts := []string{boldStyle.Render(m.entry.Date)}
 		if m.entry.Mood != nil {
-			parts = append(parts, fmt.Sprintf("mood %d", *m.entry.Mood))
+			parts = append(parts, scaleStyle(m.entry.Mood).Render(fmt.Sprintf("mood %d", *m.entry.Mood)))
 		}
 		if m.entry.Health != nil {
-			parts = append(parts, fmt.Sprintf("health %d", *m.entry.Health))
+			parts = append(parts, scaleStyle(m.entry.Health).Render(fmt.Sprintf("health %d", *m.entry.Health)))
 		}
 		if len(m.entry.Tags) > 0 {
 			parts = append(parts, strings.Join(m.entry.Tags, ", "))
 		}
-		header = titleStyle.Render(strings.Join(parts, " · "))
+		header = strings.Join(parts, " · ")
 	}
 	footer := hintStyle.Render("h/l prev/next entry · j/k scroll · e edit · esc back")
-	var sb strings.Builder
-	sb.WriteString(header + "\n")
-	sb.WriteString(m.vp.View() + "\n")
+	rule := strings.Repeat("─", max(m.w, 1))
+
+	body := rule + "\n" + header + "\n" + rule + "\n" + m.vp.View()
 	if !m.notice.empty() {
-		sb.WriteString(m.notice.render() + "\n")
+		body += "\n" + m.notice.render()
 	}
-	sb.WriteString(footer)
-	return sb.String()
+
+	// Pin footer to the last row.
+	if m.h > 0 {
+		used := strings.Count(body, "\n") + 1
+		if pad := m.h - used - 1; pad > 0 {
+			body += strings.Repeat("\n", pad)
+		}
+	}
+	return body + "\n" + footer
 }
